@@ -166,10 +166,10 @@ def train(
     ckpt_dir = workdir / date
     ckpt_dir.mkdir(parents=True, exist_ok=True)
 
-    loss_logger = Logger(workdir / f"loss_{date}.csv", ["timestamp", "epoch", "avg_loss"])
-    eval_logger = Logger(workdir / f"eval_{date}.csv", ["timestamp", "epoch"] + [f"si_sdr/{s}" for s in sources] + ["si_sdr/mean"])
+    loss_logger = Logger(ckpt_dir / f"loss_{date}.csv", ["timestamp", "epoch", "avg_loss"])
+    eval_logger = Logger(ckpt_dir / f"eval_{date}.csv", ["timestamp", "epoch"] + [f"si_sdr/{s}" for s in sources] + ["si_sdr/mean"])
 
-    writer = SummaryWriter(log_dir=str(workdir / f"tb_logs_{date}"))
+    writer = SummaryWriter(log_dir=str(ckpt_dir / f"tb_logs_{date}"))
 
     # Optional resume
     start_epoch = 0
