@@ -210,7 +210,7 @@ def train(
         if epoch % ckpt_every == 0:
             path = ckpt_dir / f"epoch_{epoch:04d}.pt"
             try:
-                save_checkpoint(path, model, optimizer, epoch, scaler)
+                save_checkpoint(path, model, optimizer, epoch, scaler, layers=layers)
             except Exception as exc:
                 print(f"[CKPT] Failed to save checkpoint {path}: {exc}")
                 raise
@@ -222,7 +222,7 @@ def train(
     writer.close()
     # Final save
     ckpt_path = ckpt_dir / f"final_epoch_{epoch:04d}.pt"
-    save_checkpoint(ckpt_path, model, optimizer, epoch, scaler)
+    save_checkpoint(ckpt_path, model, optimizer, epoch, scaler, layers=layers)
     print(f"Saved final checkpoint: {ckpt_path}")
 
 

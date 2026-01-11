@@ -146,7 +146,7 @@ def separate_chunked(model: torch.nn.Module,
 
         with torch.no_grad():
             if amp and device.type == "cuda":
-                with torch.cuda.amp.autocast():
+                with torch.amp.autocast('cuda'):
                     out_dict = model.separate(chunk_tensor)  # name -> (2, M_out)
             else:
                 out_dict = model.separate(chunk_tensor)
@@ -182,9 +182,14 @@ def separate_chunked(model: torch.nn.Module,
     return out.astype(np.float32, copy=False)
 
 
-def load_model_from_ckpt(ckpt_path: Path, device: torch.device):
-    ckpt = torch.load(str(ckpt_path), map_location="cpu")
-    model = Unet2DWrapper(stem_names=list(SOURCES))
+def load_model_from_ckpt(ckpt_path: Path, device: torch.device, layers: int = 0) -> Unet2DWrapper:
+    ckpt = torch.load(str(ckpt_path), map_location="cpu", weights_only=True)
+    l = 6
+    if layers > 0:
+        l = layers
+    elif "layers" in ckpt:
+        l = ckpt["layers"]
+    model = Unet2DWrapper(stem_names=list(SOURCES), layers=l)
     model.load_state_dict(ckpt["model"])
     model.to(device)
     model.eval()
@@ -200,6 +205,7 @@ def main(argv: list[str] | None = None):
     parser.add_argument("--chunk_seconds", type=float, default=8.0, help="Chunk length in seconds for inference")
     parser.add_argument("--overlap_seconds", type=float, default=1.0, help="Overlap between chunks in seconds")
     parser.add_argument("--no_amp", action="store_true", help="Disable mixed precision on CUDA to reduce risk of NaNs")
+    parser.add_argument("--layers", type=int, default=0, help="Override number of U-Net layers from checkpoint if > 0")
     args = parser.parse_args(argv)
 
     ckpt_path = Path(args.ckpt)
@@ -215,7 +221,7 @@ def main(argv: list[str] | None = None):
     else:
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-    model = load_model_from_ckpt(ckpt_path, device)
+    model = load_model_from_ckpt(ckpt_path, device, args.layers)
     use_amp = (not args.no_amp)
     process_input(model, read_audio, TARGET_SR, separate_chunked, SOURCES, write_audio, input_path, out_root, device, args.chunk_seconds, args.overlap_seconds, use_amp)
 

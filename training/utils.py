@@ -9,11 +9,13 @@ def save_checkpoint(
         optimizer: torch.optim.Optimizer,
         epoch: int,
         scaler: torch.cuda.amp.GradScaler | None,
+        layers: int = 6
 ):
     path.parent.mkdir(parents=True, exist_ok=True)
     torch.save(
         {
             "model": model.state_dict(),
+            "layers": layers,
             "optimizer": optimizer.state_dict(),
             "epoch": epoch,
             "scaler": scaler.state_dict() if scaler is not None else None,
