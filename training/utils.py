@@ -1,5 +1,4 @@
 from pathlib import Path
-from typing import Dict
 
 import torch
 
@@ -9,9 +8,7 @@ def save_checkpoint(
         model: torch.nn.Module,
         optimizer: torch.optim.Optimizer,
         epoch: int,
-        step: int,
         scaler: torch.cuda.amp.GradScaler | None,
-        extra: Dict | None = None,
 ):
     path.parent.mkdir(parents=True, exist_ok=True)
     torch.save(
@@ -19,9 +16,7 @@ def save_checkpoint(
             "model": model.state_dict(),
             "optimizer": optimizer.state_dict(),
             "epoch": epoch,
-            "step": step,
             "scaler": scaler.state_dict() if scaler is not None else None,
-            "extra": extra or {},
         },
         str(path),
     )
@@ -38,5 +33,4 @@ def load_checkpoint(path: Path,
     if scaler is not None and ckpt.get("scaler") is not None:
         scaler.load_state_dict(ckpt["scaler"])
     epoch = int(ckpt.get("epoch", 0))
-    step = int(ckpt.get("step", 0))
-    return epoch, step
+    return epoch

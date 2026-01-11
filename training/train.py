@@ -180,7 +180,7 @@ def train(
             print(f"Warning: {ckpt_path} not found, starting from scratch.")
             ckpt_path = None
         if ckpt_path is not None:
-            start_epoch, step = load_checkpoint(ckpt_path, model, optimizer, scaler)
+            start_epoch = load_checkpoint(ckpt_path, model, optimizer, scaler)
             print(f"Resumed from: {ckpt_path} | epoch={start_epoch}")
 
     running_loss = 0.0
@@ -210,7 +210,7 @@ def train(
         if epoch % ckpt_every == 0:
             path = ckpt_dir / f"epoch_{epoch:04d}.pt"
             try:
-                save_checkpoint(path, model, optimizer, epoch, step, scaler)
+                save_checkpoint(path, model, optimizer, epoch, scaler)
             except Exception as exc:
                 print(f"[CKPT] Failed to save checkpoint {path}: {exc}")
                 raise
@@ -222,7 +222,7 @@ def train(
     writer.close()
     # Final save
     ckpt_path = ckpt_dir / f"final_step_{step:06d}.pt"
-    save_checkpoint(ckpt_path, model, optimizer, epoch, step, scaler)
+    save_checkpoint(ckpt_path, model, optimizer, epoch, scaler)
     print(f"Saved final checkpoint: {ckpt_path}")
 
 
