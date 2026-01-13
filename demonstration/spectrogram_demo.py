@@ -28,11 +28,16 @@ def _ensure_mono(wave: np.ndarray) -> np.ndarray:
     return arr.mean(axis=-2, keepdims=True) if arr.ndim >= 2 else arr
 
 
-def load_model(ckpt_path: Path, stem_names: Sequence[str], device: torch.device) -> Unet2DWrapper:
+def load_model(ckpt_path: Path, stem_names: Sequence[str], device: torch.device, layers: int = 0) -> Unet2DWrapper:
     state = torch.load(str(ckpt_path), map_location="cpu")
     if "model" not in state:
         raise RuntimeError(f"Checkpoint {ckpt_path} does not contain 'model' weights")
-    model = Unet2DWrapper(stem_names=list(stem_names))
+    l = 6
+    if layers > 0:
+        l = layers
+    elif "layers" in state:
+        l = state["layers"]
+    model = Unet2DWrapper(stem_names=list(stem_names), layers=l)
     model.load_state_dict(state["model"])
     model.to(device)
     model.eval()
@@ -113,7 +118,8 @@ def plot_stack(mixture: np.ndarray,
         tgt_spec = _log_spectrogram(tgt, sr, n_fft, hop, window)
         pred_spec = _log_spectrogram(pred, sr, n_fft, hop, window)
 
-        last_im = ax_tgt.imshow(tgt_spec, origin="lower", aspect="auto", extent=(0.0, duration, 0.0, freq_max), cmap="magma")
+        last_im = ax_tgt.imshow(tgt_spec, origin="lower", aspect="auto", extent=(0.0, duration, 0.0, freq_max),
+                                cmap="magma")
         ax_pred.imshow(pred_spec, origin="lower", aspect="auto", extent=(0.0, duration, 0.0, freq_max), cmap="magma")
 
         ax_tgt.set_ylabel(stem_name)
@@ -139,7 +145,7 @@ def run_demo(args):
     if not ckpt_path.exists():
         raise FileNotFoundError(f"Checkpoint not found: {ckpt_path}")
 
-    model = load_model(ckpt_path, DEFAULT_SOURCES, device)
+    model = load_model(ckpt_path, DEFAULT_SOURCES, device, args.layers)
 
     dataset = MusdbRandomChunks(
         root=args.data_root,
@@ -169,16 +175,20 @@ def run_demo(args):
         print(f"Saving spectrograms for sample {idx + 1}/{args.samples}")
         title = f"Sample {idx + 1}"
         out_path = out_dir / f"sample_{idx + 1:03d}.png"
-        plot_stack(mixture_np, targets_np, preds, DEFAULT_SOURCES, dataset.sample_rate, DEFAULT_N_FFT, DEFAULT_HOP_LENGTH, window, title, out_path)
+        plot_stack(mixture_np, targets_np, preds, DEFAULT_SOURCES, dataset.sample_rate, DEFAULT_N_FFT,
+                   DEFAULT_HOP_LENGTH, window, title, out_path)
 
 
 def build_parser():
-    parser = argparse.ArgumentParser(description="Generate spectrogram comparisons for MUSDB samples and model predictions.")
+    parser = argparse.ArgumentParser(
+        description="Generate spectrogram comparisons for MUSDB samples and model predictions.")
     parser.add_argument("--ckpt", type=str, required=True, help="Path to model checkpoint")
     parser.add_argument("--data_root", type=str, default="./musdb18-wav", help="MUSDB18 data root directory")
-    parser.add_argument("--output_dir", type=str, default="./demonstration/spectrograms", help="Directory to save spectrograms")
+    parser.add_argument("--output_dir", type=str, default="./demonstration/spectrograms",
+                        help="Directory to save spectrograms")
     parser.add_argument("--samples", type=int, default=2, help="Number of samples to visualize")
     parser.add_argument("--segment_seconds", type=float, default=6.0, help="Segment length in seconds")
+    parser.add_argument("--layers", type=int, default=0, help="Override number of U-Net layers from checkpoint if > 0")
     parser.add_argument("--seed", type=int, default=42, help="RNG seed for sample selection")
     return parser
 
