@@ -4,8 +4,27 @@ from torch import nn, Tensor
 from torch.nn import functional as F
 
 
+class ChannelAttention(nn.Module):
+    """Squeeze-and-Excitation style channel attention."""
+    def __init__(self, channels: int, reduction: int = 8) -> None:
+        super().__init__()
+        self.pool = nn.AdaptiveAvgPool2d(1)
+        self.fc = nn.Sequential(
+            nn.Linear(channels, channels // reduction, bias=False),
+            nn.ReLU(inplace=True),
+            nn.Linear(channels // reduction, channels, bias=False),
+            nn.Sigmoid()
+        )
+
+    def forward(self, x: Tensor) -> Tensor:
+        b, c, _, _ = x.size()
+        y = self.pool(x).view(b, c)
+        y = self.fc(y).view(b, c, 1, 1)
+        return x * y.expand_as(x)
+
+
 class EncoderBlock(nn.Module):
-    def __init__(self, in_channels: int, out_channels: int) -> None:
+    def __init__(self, in_channels: int, out_channels: int, use_attention: bool = True) -> None:
         super().__init__()
         self.conv = nn.Conv2d(in_channels, out_channels, kernel_size=5, stride=(2, 2))
         self.bn = nn.BatchNorm2d(
@@ -15,15 +34,21 @@ class EncoderBlock(nn.Module):
             momentum=0.01,
         )
         self.relu = nn.LeakyReLU(negative_slope=0.2)
+        self.attention = ChannelAttention(out_channels) if use_attention else nn.Identity()
+
+        # Weight initialization
+        nn.init.kaiming_normal_(self.conv.weight, mode='fan_out', nonlinearity='leaky_relu')
 
     def forward(self, input: Tensor) -> Tuple[Tensor, Tensor]:
         down = self.conv(F.pad(input, (1, 2, 1, 2), "constant", 0))
-        return down, self.relu(self.bn(down))
+        activated = self.relu(self.bn(down))
+        activated = self.attention(activated)
+        return down, activated
 
 
 class DecoderBlock(nn.Module):
     def __init__(
-        self, in_channels: int, out_channels: int, dropout_prob: float = 0.0
+        self, in_channels: int, out_channels: int, dropout_prob: float = 0.0, use_attention: bool = True
     ) -> None:
         super().__init__()
         self.tconv = nn.ConvTranspose2d(
@@ -34,13 +59,19 @@ class DecoderBlock(nn.Module):
             out_channels, track_running_stats=True, eps=1e-3, momentum=0.01
         )
         self.dropout = nn.Dropout(dropout_prob) if dropout_prob > 0 else nn.Identity()
+        self.attention = ChannelAttention(out_channels) if use_attention else nn.Identity()
+
+        # Weight initialization
+        nn.init.kaiming_normal_(self.tconv.weight, mode='fan_out', nonlinearity='relu')
 
     def forward(self, input: Tensor) -> Tensor:
         up = self.tconv(input)
         # reverse padding
         l, r, t, b = 1, 2, 1, 2
         up = up[:, :, l:-r, t:-b]
-        return self.dropout(self.bn(self.relu(up)))
+        out = self.dropout(self.bn(self.relu(up)))
+        out = self.attention(out)
+        return out
 
 
 class UNet(nn.Module):

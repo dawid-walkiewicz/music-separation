@@ -17,6 +17,7 @@ def train_step(
     loss_fn: Callable[[Tensor, Tensor], Tensor],
     device: torch.device,
     use_cuda: bool,
+    grad_clip: float = 1.0,
 ) -> float:
     mixture = batch["mixture"].to(device, non_blocking=True)  # (B, C, L)
     targets_dict = batch["targets"]  # Dict[str, Tensor] with shape (B, C, L) per stem
@@ -62,6 +63,12 @@ def train_step(
         total_loss: Tensor = loss_sum / n_terms
 
     scaler.scale(total_loss).backward()
+
+    # Gradient clipping
+    if grad_clip > 0:
+        scaler.unscale_(optimizer)
+        torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+
     scaler.step(optimizer)
     scaler.update()
 
