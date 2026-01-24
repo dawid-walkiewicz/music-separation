@@ -1,4 +1,3 @@
-import math
 from typing import Dict, List, Tuple
 
 import torch
@@ -38,6 +37,22 @@ class Unet2DWrapper(nn.Module):
         self.win = nn.Parameter(torch.hann_window(self.win_length), requires_grad=False)
 
         self.stem_nets = nn.ModuleDict({name: UNet(n_layers=layers) for name in stem_names})
+
+    @property
+    def segment_samples(self) -> int:
+        """Return the number of waveform samples that produce exactly T STFT frames.
+
+        For torch.stft with center=True:
+            n_frames = 1 + floor(L / hop_length)
+
+        To get exactly T frames:
+            T = 1 + floor(L / hop_length)
+            T - 1 = floor(L / hop_length)
+            L = (T - 1) * hop_length
+
+        This gives us exactly T frames without extra padding.
+        """
+        return (self.T - 1) * self.hop_length
 
     def compute_stft(self, wav: Tensor) -> Tuple[Tensor, Tensor]:
         """

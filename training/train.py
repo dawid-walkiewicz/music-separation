@@ -4,12 +4,10 @@ from datetime import datetime
 
 import torch
 from torch.utils.data import DataLoader
-import numpy as np
-import random
 
 from models.unet2d.model import Unet2DWrapper
 from models.unet2d.train_step import train_step
-from training.data import MusdbRandomChunks
+from training.data import MusdbTrackDataset
 from models.unet2d.eval import evaluate as eval_unet
 from training.logger import Logger
 from training.utils import load_checkpoint, save_checkpoint
@@ -20,28 +18,13 @@ from torch.utils.tensorboard import SummaryWriter
 
 torch.backends.cudnn.benchmark = True
 
-def seed_worker(worker_id):
-    """
-    Function called by DataLoader for each worker.
-    Ensures each worker gets a unique random seed.
-    """
-    worker_info = torch.utils.data.get_worker_info()
-    worker_seed = worker_info.seed % 2 ** 32
 
-    dataset = worker_info.dataset
-
-    random.seed(worker_seed)
-    dataset.rng = random.Random(worker_seed)
-    np.random.default_rng(worker_seed)
-    torch.manual_seed(worker_seed)
-
-
-def log_status(epoch, running_loss, log_every, epoch_size, last_log_time, logger, writer):
-    avg_loss = running_loss / (log_every * epoch_size)
+def log_status(epoch, running_loss, log_every, steps_in_epoch, last_log_time, logger, writer):
+    avg_loss = running_loss / max(steps_in_epoch, 1)
 
     current_time = time.monotonic()
     total_duration_wall = current_time - last_log_time
-    steps_per_sec = (log_every * epoch_size) / total_duration_wall
+    steps_per_sec = steps_in_epoch / max(total_duration_wall, 1e-6)
 
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     print(f"[{timestamp}] | Epoch {epoch:6d} | Avg Loss: {avg_loss:.5f} | {steps_per_sec:.2f} steps/s")
@@ -58,14 +41,13 @@ def log_status(epoch, running_loss, log_every, epoch_size, last_log_time, logger
     return current_time
 
 
-def run_eval(epoch, model, device, data_root, sources, segment_seconds, batch_size, num_workers, logger, writer):
+def run_eval(epoch, model, device, data_root, sources, batch_size, num_workers, logger, writer):
     model.eval()
 
     metrics = eval_unet(
         model,
         data_root=data_root,
         sources=list(sources),
-        segment_seconds=segment_seconds,
         device=device,
         subset="test",
         batch_size=batch_size,
@@ -107,10 +89,8 @@ def train(
         lr: float = 2e-4,
         layers: int = 6,
         epochs: int = 400,
-        epoch_size: int = 50,
         log_every: int = 1,
         ckpt_every: int = 10,
-        segment_seconds: float = 6.0,
         num_workers: int = 4,
         sources: list[str] = ["vocals", "drums", "bass", "other"],
         seed: int = 42,
@@ -118,6 +98,7 @@ def train(
         loss_name: str = "si_sdr_l1",
         eval_every: int = 5,
         prune_checkpoints: bool = False,
+        chunks_per_track: int = 1,
 ):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     use_cuda = device.type == "cuda"
@@ -130,31 +111,30 @@ def train(
     else:
         print("Device: CPU | AMP: False")
 
-    dataset = MusdbRandomChunks(
+    model = Unet2DWrapper(stem_names=sources, layers=layers).to(device)
+    segment_samples = model.segment_samples
+
+    dataset = MusdbTrackDataset(
         root=data_root,
         subset="train",
         sources=sources,
-        segment_seconds=segment_seconds,
-        items_per_epoch=10_000,
+        segment_samples=segment_samples,
         mono=False,
         seed=seed,
+        chunks_per_track=chunks_per_track,
     )
-
-    g = torch.Generator()
-    g.manual_seed(seed)
 
     loader = DataLoader(
         dataset,
         batch_size=batch_size,
+        shuffle=True,  # shuffle tracks order each epoch
         num_workers=num_workers,
         pin_memory=use_cuda,
         persistent_workers=(num_workers > 0),
         prefetch_factor=(2 if num_workers > 0 else None),
-        worker_init_fn=seed_worker,
-        generator=g,
+        generator=torch.Generator().manual_seed(seed),
     )
 
-    model = Unet2DWrapper(stem_names=sources, layers=layers).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr)
     scaler = torch.amp.GradScaler("cuda", enabled=use_cuda)
 
@@ -190,22 +170,24 @@ def train(
 
     epoch = 0
     for epoch in range(start_epoch + 1, epochs + 1):
-        for i, batch in enumerate(loader, start=1):
+        # Set epoch for deterministic segment selection
+        dataset.set_epoch(epoch)
+
+        steps_in_epoch = 0
+        for batch in loader:
             step += 1
+            steps_in_epoch += 1
 
             loss = train_step(model, batch, optimizer, scaler, loss_fn, device, use_cuda)
             running_loss += loss
 
-            if i >= epoch_size:
-                break
-
         if epoch % log_every == 0:
-            last_log_time = log_status(epoch, running_loss, log_every, epoch_size, last_log_time, loss_logger, writer)
+            last_log_time = log_status(epoch, running_loss, log_every, steps_in_epoch, last_log_time, loss_logger, writer)
             running_loss = 0.0
 
         if epoch % eval_every == 0:
-            metrics = run_eval(epoch, model, device, data_root, sources, segment_seconds, batch_size, num_workers, eval_logger, writer)
-            current_si_sdr = metrics.get("si_sdr/mean", float("-inf"))            
+            metrics = run_eval(epoch, model, device, data_root, sources, batch_size, num_workers, eval_logger, writer)
+            current_si_sdr = metrics.get("si_sdr/mean", float("-inf"))
 
         if epoch % ckpt_every == 0:
             path = ckpt_dir / f"epoch_{epoch:04d}.pt"
@@ -229,17 +211,15 @@ def train(
 if __name__ == "__main__":
     import argparse
 
-    parser = argparse.ArgumentParser(description="Train a 1D U-Net for audio source separation (MUSDB18)")
+    parser = argparse.ArgumentParser(description="Train a 2D U-Net for audio source separation (MUSDB18)")
     parser.add_argument("--data_root", type=str, default="./musdb18-wav")
     parser.add_argument("--workdir", type=str, default="./runs/unet2d")
     parser.add_argument("--batch_size", type=int, default=4)
     parser.add_argument("--lr", type=float, default=2e-4)
     parser.add_argument("--layers", type=int, default=6, help="Number of U-Net layers")
     parser.add_argument("--epochs", type=int, default=400, help="Number of epochs to train")
-    parser.add_argument("--epoch_size", type=int, default=50, help="Number of steps per epoch")
     parser.add_argument("--log_every", type=int, default=1, help="Log every N epochs")
     parser.add_argument("--ckpt_every", type=int, default=10, help="Save checkpoint every N epochs")
-    parser.add_argument("--segment_seconds", type=float, default=6.0, help="Segment length in seconds")
     parser.add_argument("--num_workers", type=int, default=4, help="Number of DataLoader workers")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--resume", type=str, default=None, help='path to checkpoint')
@@ -249,6 +229,8 @@ if __name__ == "__main__":
     parser.add_argument("--eval_every", type=int, default=5, help="Evaluate every N epochs")
     parser.add_argument("--prune_checkpoints", action="store_true",
                         help="Delete the previous scheduled checkpoint each time a new one is saved")
+    parser.add_argument("--chunks_per_track", type=int, default=1,
+                        help="Number of different segments to extract from each track per epoch")
 
     args = parser.parse_args()
 
@@ -261,14 +243,13 @@ if __name__ == "__main__":
         lr=args.lr,
         layers=args.layers,
         epochs=args.epochs,
-        epoch_size=args.epoch_size,
         log_every=args.log_every,
         ckpt_every=args.ckpt_every,
-        segment_seconds=args.segment_seconds,
         num_workers=args.num_workers,
         seed=args.seed,
         resume=args.resume,
         loss_name=args.loss,
         eval_every=args.eval_every,
         prune_checkpoints=args.prune_checkpoints,
+        chunks_per_track=args.chunks_per_track,
     )

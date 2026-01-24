@@ -15,7 +15,7 @@ import numpy as np
 import torch
 
 from models.unet2d.model import Unet2DWrapper
-from training.data import MusdbRandomChunks
+from training.data import MusdbTrackDataset
 
 DEFAULT_SOURCES = ["vocals", "drums", "bass", "other"]
 DEFAULT_N_FFT = 4096
@@ -147,14 +147,18 @@ def run_demo(args):
 
     model = load_model(ckpt_path, DEFAULT_SOURCES, device, args.layers)
 
-    dataset = MusdbRandomChunks(
+    segment_samples = model.segment_samples
+
+    dataset = MusdbTrackDataset(
         root=args.data_root,
         subset="test",
-        segment_seconds=args.segment_seconds,
-        items_per_epoch=args.samples,
+        sources=DEFAULT_SOURCES,
+        segment_samples=segment_samples,
         mono=False,
         seed=args.seed,
+        max_tracks=args.samples,
     )
+    dataset.set_epoch(0)
 
     window = torch.hann_window(DEFAULT_N_FFT)
     out_dir = Path(args.output_dir)
@@ -187,7 +191,6 @@ def build_parser():
     parser.add_argument("--output_dir", type=str, default="./demonstration/spectrograms",
                         help="Directory to save spectrograms")
     parser.add_argument("--samples", type=int, default=2, help="Number of samples to visualize")
-    parser.add_argument("--segment_seconds", type=float, default=6.0, help="Segment length in seconds")
     parser.add_argument("--layers", type=int, default=0, help="Override number of U-Net layers from checkpoint if > 0")
     parser.add_argument("--seed", type=int, default=42, help="RNG seed for sample selection")
     return parser

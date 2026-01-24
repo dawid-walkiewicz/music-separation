@@ -2,7 +2,7 @@ import warnings
 import torch
 from torch.utils.data import DataLoader
 
-from training.data import MusdbRandomChunks
+from training.data import MusdbTrackDataset
 from models.unet1d.model import apply_masks
 from training import losses
 
@@ -95,27 +95,26 @@ def compute_bss_metrics(preds: torch.Tensor, targets: torch.Tensor) -> dict:
 def evaluate(
     model: torch.nn.Module,
     data_root: str,
-    data_format: str,
     sources: tuple[str, ...],
-    segment_seconds: float,
+    segment_samples: int,
     device: torch.device,
-    max_batches: int = 20,
+    max_tracks: int = 20,
 ) -> dict:
     """Run a quick benchmark on random chunks from the MUSDB18 test subset.
 
     This gives an approximate SDR / SI-SDR score for the current model
     without evaluating on the full test set.
     """
-    dataset_val = MusdbRandomChunks(
+    dataset_val = MusdbTrackDataset(
         root=data_root,
-        data_format=data_format,
         subset="test",
         sources=list(sources),
-        segment_seconds=segment_seconds,
-        items_per_epoch=max_batches,
+        segment_samples=segment_samples,
         mono=True,
         seed=123,
+        max_tracks=max_tracks,
     )
+    dataset_val.set_epoch(0)
 
     loader_val = DataLoader(
         dataset_val,
@@ -131,9 +130,6 @@ def evaluate(
     model.eval()
 
     for i, batch in enumerate(loader_val):
-        if i >= max_batches:
-            break
-
         # batch["mixture"] shape from dataset: (C, L) because mono=True
         # DataLoader batch with batch_size=1 -> (B=1, C, L)
         mixture = batch["mixture"].to(device, non_blocking=True)  # (1, 1, L)

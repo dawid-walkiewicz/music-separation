@@ -1,17 +1,23 @@
-import random
-from typing import List, Dict
+import hashlib
+from typing import List, Dict, Optional
 
 import numpy as np
 import torch
 from torch.utils.data import Dataset
 
 
-class MusdbRandomChunks(Dataset):
+class MusdbTrackDataset(Dataset):
     """
-    Dataset returning random segments from MUSDB18.
+    Dataset returning segments from MUSDB18, one or more segments per track per epoch.
+
+    In each epoch, every track is visited exactly `chunks_per_track` times with
+    deterministic but epoch-dependent segment offsets. This ensures full coverage
+    of the training set while providing variety across epochs.
+
     - sources: e.g. ["vocals", "drums", "bass", "other"]
-    - mono: averages stereo channels to mono (simplification for a start)
-    - segment length in seconds: segment_seconds
+    - mono: averages stereo channels to mono
+    - segment_samples: length of each segment in samples (should match model window)
+    - chunks_per_track: number of different segments to extract from each track per epoch
 
     Requires packages: musdb, stempeg
     """
@@ -22,10 +28,11 @@ class MusdbRandomChunks(Dataset):
             subset: str = "train",
             sources: List[str] = ("vocals", "drums", "bass", "other"),
             sample_rate: int = 44100,
-            segment_seconds: float = 6.0,
-            items_per_epoch: int = 2000,
+            segment_samples: int = 523264,  # default: Unet2DWrapper window
             mono: bool = True,
             seed: int = 42,
+            max_tracks: Optional[int] = None,
+            chunks_per_track: int = 1,
     ) -> None:
         super().__init__()
         try:
@@ -42,23 +49,43 @@ class MusdbRandomChunks(Dataset):
             subsets=[subset],
             is_wav=True
         )
-        self.tracks = list(iter(self.db))
+        self.tracks = sorted(list(iter(self.db)), key=lambda t: t.name)
         if len(self.tracks) == 0:
             raise RuntimeError(
                 f"No tracks found in {root} for subset={subset}. "
             )
 
+        # Optionally limit number of tracks (useful for fast eval)
+        if max_tracks is not None and max_tracks < len(self.tracks):
+            self.tracks = self.tracks[:max_tracks]
+
         self.sources = list(sources)
         self.sample_rate = sample_rate
-        self.segment_seconds = segment_seconds
-        self.segment_samples = int(segment_seconds * sample_rate)
-        self.items_per_epoch = int(items_per_epoch)
+        self.segment_samples = segment_samples
         self.mono = mono
-        self.rng = random.Random(seed)
+        self.seed = seed
+        self.epoch = 0
+        self.chunks_per_track = chunks_per_track
+
+    def set_epoch(self, epoch: int) -> None:
+        """Set the current epoch for deterministic segment selection."""
+        self.epoch = epoch
 
     def __len__(self) -> int:
-        # Control number of samples per epoch to be independent from original track lengths
-        return self.items_per_epoch
+        return len(self.tracks) * self.chunks_per_track
+
+    def _get_start_sample(self, track_name: str, track_length_samples: int, chunk_idx: int) -> int:
+        """Compute deterministic start sample based on track name, epoch, chunk index, and seed."""
+        if track_length_samples <= self.segment_samples:
+            return 0
+
+        max_start = track_length_samples - self.segment_samples
+
+        # Create deterministic hash from (track_name, epoch, chunk_idx, seed)
+        hash_input = f"{track_name}_{self.epoch}_{chunk_idx}_{self.seed}".encode('utf-8')
+        hash_value = int(hashlib.md5(hash_input).hexdigest(), 16)
+
+        return hash_value % (max_start + 1)
 
     def _ensure_channels_first(self, x: np.ndarray) -> np.ndarray:
         """Return array in (C, L) layout. Accepts (L, C) or (C, L) or (L,).
@@ -84,18 +111,17 @@ class MusdbRandomChunks(Dataset):
         return torch.from_numpy(x.copy())  # float32
 
     def __getitem__(self, idx: int) -> Dict[str, torch.Tensor]:
-        # Select a random track and a random start time
-        track = self.rng.choice(self.tracks)
+        # Map idx to (track_index, chunk_index)
+        track_idx = idx // self.chunks_per_track
+        chunk_idx = idx % self.chunks_per_track
+        track = self.tracks[track_idx]
 
         track_length_samples = int(track.duration * self.sample_rate)
+        start_sample = self._get_start_sample(track.name, track_length_samples, chunk_idx)
 
-        start_sample = 0
-
-        if track_length_samples > self.segment_samples:
-            start_sample = self.rng.randint(0, track_length_samples - self.segment_samples)
-
+        # Set chunk for musdb
         track.chunk_start = start_sample / self.sample_rate
-        track.chunk_duration = self.segment_seconds
+        track.chunk_duration = self.segment_samples / self.sample_rate
 
         target_dict: Dict[str, torch.Tensor] = {}
         for src in self.sources:

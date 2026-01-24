@@ -1,4 +1,4 @@
-from typing import Dict, List, Mapping
+from typing import Dict, List
 
 import torch
 from torch import Tensor
@@ -8,7 +8,7 @@ from models.audio_functions import ensure_stereo
 from models.unet2d.common_functions import ensure_target_wave_dims
 from models.unet2d.model import Unet2DWrapper
 from torchmetrics.audio import ScaleInvariantSignalDistortionRatio
-from training.data import MusdbRandomChunks
+from training.data import MusdbTrackDataset
 
 
 def _evaluate_batch(
@@ -88,11 +88,12 @@ def evaluate(
     model: Unet2DWrapper,
     data_root: str,
     sources: List[str],
-    segment_seconds: float,
     device: torch.device,
     subset: str = "test",
     batch_size: int = 4,
     num_workers: int = 4,
+    max_tracks: int = 20,
+    seed: int = 42,
 ) -> Dict[str, float]:
     """Evaluate Unet2DWrapper on MUSDB18 split using SI-SDR.
 
@@ -100,24 +101,28 @@ def evaluate(
         model:          Trained Unet2DWrapper.
         data_root:      Root directory of MUSDB18 (wav or stem).
         sources:        List of stem names, must match model.stems.
-        segment_seconds: Length of evaluation segments.
         device:         torch.device.
         subset:         MUSDB subset: "test" (default) or "train"/"valid".
         batch_size:     Batch size for evaluation loader.
         num_workers:    Number of DataLoader workers.
+        max_tracks:     Maximum number of tracks to evaluate (for fast eval).
+        seed:           Seed for deterministic segment selection.
 
     Returns:
         Dict[str, float]: aggregate SI-SDR metrics per stem and mean SI-SDR.
     """
-    dataset = MusdbRandomChunks(
+    segment_samples = model.segment_samples
+
+    dataset = MusdbTrackDataset(
         root=data_root,
         subset=subset,
         sources=list(sources),
-        segment_seconds=segment_seconds,
-        items_per_epoch=20,
+        segment_samples=segment_samples,
         mono=False,
-        seed=42,
+        seed=seed,
+        max_tracks=max_tracks,
     )
+    dataset.set_epoch(0)
 
     use_cuda = device.type == "cuda"
 
