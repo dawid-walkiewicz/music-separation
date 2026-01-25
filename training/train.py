@@ -19,8 +19,10 @@ from torch.utils.tensorboard import SummaryWriter
 torch.backends.cudnn.benchmark = True
 
 
-def log_status(epoch, running_loss, log_every, steps_in_epoch, last_log_time, logger, writer):
+def log_status(epoch, running_loss, running_loss_by_stem, steps_in_epoch, last_log_time, logger, writer, sources):
     avg_loss = running_loss / max(steps_in_epoch, 1)
+
+    avg_loss_by_stem = {stem: running_loss_by_stem[stem] / max(steps_in_epoch, 1) for stem in sources}
 
     current_time = time.monotonic()
     total_duration_wall = current_time - last_log_time
@@ -28,15 +30,21 @@ def log_status(epoch, running_loss, log_every, steps_in_epoch, last_log_time, lo
 
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     print(f"[{timestamp}] | Epoch {epoch:6d} | Avg Loss: {avg_loss:.5f} | {steps_per_sec:.2f} steps/s")
+    for stem in sources:
+        print(f"    {stem:12s}: {avg_loss_by_stem[stem]:.5f}")
 
     log = {
         "timestamp": timestamp,
         "epoch": epoch,
         "avg_loss": avg_loss,
     }
+    for stem in sources:
+        log[f"loss/{stem}"] = avg_loss_by_stem[stem]
     logger.log(log)
 
-    writer.add_scalar("Loss/train", avg_loss, epoch)
+    writer.add_scalar("Loss/train_total", avg_loss, epoch)
+    for stem in sources:
+        writer.add_scalar(f"Loss/train_{stem}", avg_loss_by_stem[stem], epoch)
 
     return current_time
 
@@ -99,6 +107,11 @@ def train(
         eval_every: int = 5,
         prune_checkpoints: bool = False,
         chunks_per_track: int = 1,
+        plateau_factor: float = 0.5,
+        plateau_patience: int = 5,
+        plateau_threshold: float = 1e-4,
+        plateau_cooldown: int = 0,
+        plateau_min_lr: float = 1e-7,
 ):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     use_cuda = device.type == "cuda"
@@ -135,21 +148,32 @@ def train(
         generator=torch.Generator().manual_seed(seed),
     )
 
-    optimizer = torch.optim.AdamW(model.parameters(), lr=lr)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, eps=1e-8)
     scaler = torch.amp.GradScaler("cuda", enabled=use_cuda)
 
     loss_fn = get_loss_fn(loss_name)
     print(f"Using loss: {loss_name}")
+
+    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+        optimizer,
+        mode="min",
+        factor=plateau_factor,
+        patience=plateau_patience,
+        threshold=plateau_threshold,
+        cooldown=plateau_cooldown,
+        min_lr=plateau_min_lr,
+        verbose=True,
+    )
 
     workdir = Path(workdir)
     date = datetime.now().strftime("%d.%m.%Y_%H-%M-%S")
     ckpt_dir = workdir / date
     ckpt_dir.mkdir(parents=True, exist_ok=True)
 
-    loss_logger = Logger(ckpt_dir / f"loss_{date}.csv", ["timestamp", "epoch", "avg_loss"])
+    loss_logger = Logger(ckpt_dir / f"loss_{date}.csv", ["timestamp", "epoch", "avg_loss"] + [f"loss/{s}" for s in sources])
     eval_logger = Logger(ckpt_dir / f"eval_{date}.csv", ["timestamp", "epoch"] + [f"si_sdr/{s}" for s in sources] + ["si_sdr/mean"])
 
-    writer = SummaryWriter(log_dir=str(ckpt_dir / f"tb_logs_{date}"))
+    writer = SummaryWriter(log_dir=str(ckpt_dir / f"tb"))
 
     # Optional resume
     start_epoch = 0
@@ -160,10 +184,11 @@ def train(
             print(f"Warning: {ckpt_path} not found, starting from scratch.")
             ckpt_path = None
         if ckpt_path is not None:
-            start_epoch = load_checkpoint(ckpt_path, model, optimizer, scaler)
+            start_epoch = load_checkpoint(ckpt_path, model, optimizer, scaler, scheduler)
             print(f"Resumed from: {ckpt_path} | epoch={start_epoch}")
 
     running_loss = 0.0
+    running_loss_by_stem = {stem: 0.0 for stem in sources}
     best_si_sdr = -float("inf")
 
     last_log_time = time.monotonic()
@@ -178,12 +203,16 @@ def train(
             step += 1
             steps_in_epoch += 1
 
-            loss = train_step(model, batch, optimizer, scaler, loss_fn, device, use_cuda)
+            loss, loss_by_stem = train_step(model, batch, optimizer, scaler, loss_fn, device, use_cuda)
             running_loss += loss
 
+            for stem in sources:
+                running_loss_by_stem[stem] += loss_by_stem.get(stem, 0.0)
+
         if epoch % log_every == 0:
-            last_log_time = log_status(epoch, running_loss, log_every, steps_in_epoch, last_log_time, loss_logger, writer)
+            last_log_time = log_status(epoch, running_loss, running_loss_by_stem, steps_in_epoch, last_log_time, loss_logger, writer, sources)
             running_loss = 0.0
+            running_loss_by_stem = {stem: 0.0 for stem in sources}
 
         if epoch % eval_every == 0:
             metrics = run_eval(epoch, model, device, data_root, sources, batch_size, num_workers, eval_logger, writer)
@@ -192,7 +221,7 @@ def train(
         if epoch % ckpt_every == 0:
             path = ckpt_dir / f"epoch_{epoch:04d}.pt"
             try:
-                save_checkpoint(path, model, optimizer, epoch, scaler, layers=layers)
+                save_checkpoint(path, model, optimizer, epoch, scaler, layers=layers, scheduler=scheduler)
             except Exception as exc:
                 print(f"[CKPT] Failed to save checkpoint {path}: {exc}")
                 raise
@@ -215,7 +244,7 @@ if __name__ == "__main__":
     parser.add_argument("--data_root", type=str, default="./musdb18-wav")
     parser.add_argument("--workdir", type=str, default="./runs/unet2d")
     parser.add_argument("--batch_size", type=int, default=4)
-    parser.add_argument("--lr", type=float, default=2e-4)
+    parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--layers", type=int, default=6, help="Number of U-Net layers")
     parser.add_argument("--epochs", type=int, default=400, help="Number of epochs to train")
     parser.add_argument("--log_every", type=int, default=1, help="Log every N epochs")
@@ -231,6 +260,11 @@ if __name__ == "__main__":
                         help="Delete the previous scheduled checkpoint each time a new one is saved")
     parser.add_argument("--chunks_per_track", type=int, default=1,
                         help="Number of different segments to extract from each track per epoch")
+    parser.add_argument("--plateau_factor", type=float, default=0.5, help="ReduceLROnPlateau factor")
+    parser.add_argument("--plateau_patience", type=int, default=10, help="ReduceLROnPlateau patience")
+    parser.add_argument("--plateau_threshold", type=float, default=1e-3, help="ReduceLROnPlateau threshold")
+    parser.add_argument("--plateau_cooldown", type=int, default=0, help="ReduceLROnPlateau cooldown")
+    parser.add_argument("--plateau_min_lr", type=float, default=1e-7, help="ReduceLROnPlateau min_lr")
 
     args = parser.parse_args()
 
@@ -252,4 +286,9 @@ if __name__ == "__main__":
         eval_every=args.eval_every,
         prune_checkpoints=args.prune_checkpoints,
         chunks_per_track=args.chunks_per_track,
+        plateau_factor=args.plateau_factor,
+        plateau_patience=args.plateau_patience,
+        plateau_threshold=args.plateau_threshold,
+        plateau_cooldown=args.plateau_cooldown,
+        plateau_min_lr=args.plateau_min_lr,
     )

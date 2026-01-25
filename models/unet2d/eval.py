@@ -92,7 +92,6 @@ def evaluate(
     subset: str = "test",
     batch_size: int = 4,
     num_workers: int = 4,
-    max_tracks: int = 20,
     seed: int = 42,
 ) -> Dict[str, float]:
     """Evaluate Unet2DWrapper on MUSDB18 split using SI-SDR.
@@ -120,7 +119,7 @@ def evaluate(
         segment_samples=segment_samples,
         mono=False,
         seed=seed,
-        max_tracks=max_tracks,
+        max_tracks=None,
     )
     dataset.set_epoch(0)
 
