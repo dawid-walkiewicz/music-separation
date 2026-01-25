@@ -222,7 +222,7 @@ def train(
     writer.close()
     # Final save
     ckpt_path = ckpt_dir / f"final_epoch_{epoch:04d}.pt"
-    save_checkpoint(ckpt_path, model, optimizer, epoch, scaler, layers=layers)
+    save_checkpoint(ckpt_path, model, optimizer, epoch, scaler, layers=layers, final=True)
     print(f"Saved final checkpoint: {ckpt_path}")
 
 
