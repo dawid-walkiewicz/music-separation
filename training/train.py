@@ -162,7 +162,6 @@ def train(
         threshold=plateau_threshold,
         cooldown=plateau_cooldown,
         min_lr=plateau_min_lr,
-        verbose=True,
     )
 
     workdir = Path(workdir)
