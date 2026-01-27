@@ -48,7 +48,7 @@ def separate_sources(model: Unet2DWrapper, mixture: torch.Tensor, device: torch.
     mixture = mixture.to(device)
     with torch.no_grad():
         out = model.separate(mixture)
-    stem_names = list(model.stem_nets.keys())
+    stem_names = list(model.stem_names)
     preds = [out[name].cpu().numpy() for name in stem_names]  # (2, L)
     preds = np.stack(preds, axis=0)  # (S, 2, L)
     preds = preds.mean(axis=1, keepdims=True)  # (S, 1, L)
