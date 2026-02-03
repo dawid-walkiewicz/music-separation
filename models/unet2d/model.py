@@ -1,11 +1,10 @@
-import math
 from typing import Dict, List, Tuple
 
 import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from models.unet2d.unet import UNet
+from models.unet2d.unet import MultiHeadUNet
 
 
 def pad_to_length(tensor: Tensor, target_length: int) -> Tensor:
@@ -30,6 +29,8 @@ class Unet2DWrapper(nn.Module):
         super().__init__()
 
         assert stem_names, "Must provide stem names."
+        self.stem_names = stem_names
+
         # stft config
         self.F = 2048
         self.T = 512  # ~11.6s of audio
@@ -37,7 +38,7 @@ class Unet2DWrapper(nn.Module):
         self.hop_length = 1024
         self.win = nn.Parameter(torch.hann_window(self.win_length), requires_grad=False)
 
-        self.stem_nets = nn.ModuleDict({name: UNet(n_layers=layers) for name in stem_names})
+        self.unet = MultiHeadUNet(stem_names=stem_names, n_layers=layers, in_channels=2)
 
     def compute_stft(self, wav: Tensor) -> Tuple[Tensor, Tensor]:
         """
@@ -106,23 +107,24 @@ class Unet2DWrapper(nn.Module):
         stft_mag_feat = pad_to_length(stft_mag_feat, self.T)  # (1, 2, F, T)
         stft_mag_feat = stft_mag_feat.transpose(2, 3)  # (1, 2, T, F)
 
-        # compute stems' masks in feature space
-        masks = {name: net(stft_mag_feat) for name, net in self.stem_nets.items()}  # each: (B, 2, T, F)
+        mask_logits = self.unet(stft_mag_feat)  # (1, S, 2, T, F)
 
-        mask_sum = sum([m ** 2 for m in masks.values()]) # B x 2 x T x F
-        mask_sum += 1e-10  # avoid div by zero
+        masks_soft = F.softmax(mask_logits, dim=1)  # (1, S, 2, T, F)
+
+        # stem_name -> (1, 2, T, F)
+        masks_dict = {
+            name: masks_soft[:, i, :, :, :]
+            for i, name in enumerate(self.stem_names)
+        }
 
         def apply_mask(mask: Tensor) -> Tensor:
-            # normalize masks
-            mask = (mask ** 2) / mask_sum
-            mask = mask.transpose(2, 3)  # B x 2 x F x T
-
+            mask = mask.transpose(2, 3)  # (1, 2, T, F) -> (1, 2, F, T)
             # match original STFT length
             mask = mask.squeeze(0)[:, :, :L]  # 2 x F x L (real mask)
             stft_masked = stft * mask
             return stft_masked
 
-        return {name: apply_mask(m) for name, m in masks.items()}
+        return {name: apply_mask(m) for name, m in masks_dict.items()}
 
     def separate(self, wav: Tensor) -> Dict[str, Tensor]:
         """
